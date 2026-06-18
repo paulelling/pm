@@ -18,8 +18,8 @@ WORKDIR /app
 
 RUN pip install --upgrade pip && pip install uv
 
-COPY backend/pyproject.toml ./
-RUN uv sync
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN uv sync --frozen
 
 COPY backend ./
 COPY --from=frontend-builder /frontend/out ./frontend/out

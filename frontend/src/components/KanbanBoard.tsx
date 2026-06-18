@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -68,13 +68,16 @@ const payloadToBoard = (payload: {
       .map((card) => card.id),
   }));
 
-  return {
-    columns,
-    cards,
-  };
+  return { columns, cards };
 };
 
-export const KanbanBoard = ({ userId }: { userId: string }) => {
+export const KanbanBoard = ({
+  userId,
+  authToken,
+}: {
+  userId: string;
+  authToken: string;
+}) => {
   const [board, setBoard] = useState<BoardData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
@@ -93,19 +96,40 @@ export const KanbanBoard = ({ userId }: { userId: string }) => {
     })
   );
 
-  const persistBoard = useCallback(
-    async (nextBoard: BoardData) => {
-      const response = await fetch(`/api/boards/${encodeURIComponent(userId)}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(boardToPayload(userId, nextBoard)),
-      });
+  const authHeader = { Authorization: `Basic ${authToken}` };
 
-      if (!response.ok) {
-        throw new Error("Unable to save board updates.");
+  // Debounced persist: coalesces rapid mutations into a single PUT request.
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestBoardRef = useRef<BoardData | null>(null);
+
+  const persistBoard = useCallback(
+    (nextBoard: BoardData): void => {
+      latestBoardRef.current = nextBoard;
+      if (persistTimerRef.current !== null) {
+        clearTimeout(persistTimerRef.current);
       }
+      persistTimerRef.current = setTimeout(async () => {
+        const boardToSave = latestBoardRef.current;
+        if (!boardToSave) return;
+        try {
+          const response = await fetch(
+            `/api/boards/${encodeURIComponent(userId)}`,
+            {
+              method: "PUT",
+              headers: { "Content-Type": "application/json", ...authHeader },
+              body: JSON.stringify(boardToPayload(userId, boardToSave)),
+            }
+          );
+          if (!response.ok) {
+            setError("Unable to save board updates.");
+          }
+        } catch {
+          setError("Unable to save board updates.");
+        }
+      }, 300);
     },
-    [userId]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [userId, authToken]
   );
 
   const loadBoard = useCallback(async () => {
@@ -114,12 +138,13 @@ export const KanbanBoard = ({ userId }: { userId: string }) => {
 
     try {
       const response = await fetch(
-        `/api/boards/${encodeURIComponent(userId)}`
+        `/api/boards/${encodeURIComponent(userId)}`,
+        { headers: authHeader }
       );
 
       if (response.status === 404) {
         const fallbackBoard = initialData;
-        await persistBoard(fallbackBoard);
+        persistBoard(fallbackBoard);
         setBoard(fallbackBoard);
         return;
       }
@@ -135,13 +160,12 @@ export const KanbanBoard = ({ userId }: { userId: string }) => {
     } finally {
       setIsLoading(false);
     }
-  }, [persistBoard, userId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, authToken, persistBoard]);
 
   useEffect(() => {
     void loadBoard();
   }, [loadBoard]);
-
-  const cardsById = useMemo(() => board?.cards ?? {}, [board]);
 
   const handleDragStart = (event: DragStartEvent) => {
     setActiveCardId(event.active.id as string);
@@ -155,104 +179,66 @@ export const KanbanBoard = ({ userId }: { userId: string }) => {
       return;
     }
 
-    setBoard((prev) => {
-      if (!prev) {
-        return prev;
-      }
-
-      const nextBoard = {
-        ...prev,
-        columns: moveCard(
-          prev.columns,
-          active.id as string,
-          over.id as string
-        ),
-      };
-
-      void persistBoard(nextBoard);
-      return nextBoard;
-    });
+    const nextBoard = {
+      ...board,
+      columns: moveCard(board.columns, active.id as string, over.id as string),
+    };
+    setBoard(nextBoard);
+    persistBoard(nextBoard);
   };
 
   const handleRenameColumn = (columnId: string, title: string) => {
-    if (!board) {
-      return;
-    }
+    if (!board) return;
 
-    setBoard((prev) => {
-      if (!prev) {
-        return prev;
-      }
-
-      const nextBoard = {
-        ...prev,
-        columns: prev.columns.map((column) =>
-          column.id === columnId ? { ...column, title } : column
-        ),
-      };
-
-      void persistBoard(nextBoard);
-      return nextBoard;
-    });
+    const nextBoard = {
+      ...board,
+      columns: board.columns.map((column) =>
+        column.id === columnId ? { ...column, title } : column
+      ),
+    };
+    setBoard(nextBoard);
+    persistBoard(nextBoard);
   };
 
   const handleAddCard = (columnId: string, title: string, details: string) => {
-    if (!board) {
-      return;
-    }
+    if (!board) return;
 
     const id = createId("card");
-    setBoard((prev) => {
-      if (!prev) {
-        return prev;
-      }
-
-      const nextBoard = {
-        ...prev,
-        cards: {
-          ...prev.cards,
-          [id]: { id, title, details: details || "No details yet." },
-        },
-        columns: prev.columns.map((column) =>
-          column.id === columnId
-            ? { ...column, cardIds: [...column.cardIds, id] }
-            : column
-        ),
-      };
-
-      void persistBoard(nextBoard);
-      return nextBoard;
-    });
+    const nextBoard = {
+      ...board,
+      cards: {
+        ...board.cards,
+        [id]: { id, title, details: details || "No details yet." },
+      },
+      columns: board.columns.map((column) =>
+        column.id === columnId
+          ? { ...column, cardIds: [...column.cardIds, id] }
+          : column
+      ),
+    };
+    setBoard(nextBoard);
+    persistBoard(nextBoard);
   };
 
   const handleDeleteCard = (columnId: string, cardId: string) => {
-    if (!board) {
-      return;
-    }
+    if (!board) return;
 
-    setBoard((prev) => {
-      if (!prev) {
-        return prev;
-      }
-
-      const nextBoard = {
-        ...prev,
-        cards: Object.fromEntries(
-          Object.entries(prev.cards).filter(([id]) => id !== cardId)
-        ),
-        columns: prev.columns.map((column) =>
-          column.id === columnId
-            ? {
-                ...column,
-                cardIds: column.cardIds.filter((id) => id !== cardId),
-              }
-            : column
-        ),
-      };
-
-      void persistBoard(nextBoard);
-      return nextBoard;
-    });
+    const nextBoard = {
+      ...board,
+      cards: Object.fromEntries(
+        Object.entries(board.cards).filter(([id]) => id !== cardId)
+      ),
+      columns: board.columns.map((column) =>
+        column.id === columnId
+          ? {
+              ...column,
+              cardIds: column.cardIds.filter((id) => id !== cardId),
+            }
+          : column
+      ),
+    };
+    setBoard(nextBoard);
+    persistBoard(nextBoard);
   };
 
   const sendChatPrompt = async () => {
@@ -265,6 +251,7 @@ export const KanbanBoard = ({ userId }: { userId: string }) => {
     setChatError("");
     setIsChatLoading(true);
 
+    const messagesBeforeRequest = chatMessages;
     const nextMessages = [
       ...chatMessages,
       { role: "user" as const, content: prompt },
@@ -276,11 +263,8 @@ export const KanbanBoard = ({ userId }: { userId: string }) => {
         `/api/ai/boards/${encodeURIComponent(userId)}/chat`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prompt,
-            history: nextMessages,
-          }),
+          headers: { "Content-Type": "application/json", ...authHeader },
+          body: JSON.stringify({ prompt, history: nextMessages }),
         }
       );
 
@@ -300,7 +284,7 @@ export const KanbanBoard = ({ userId }: { userId: string }) => {
           `/api/ai/boards/${encodeURIComponent(userId)}/apply`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", ...authHeader },
             body: JSON.stringify({
               message: assistantMessage,
               updates: data.updates,
@@ -316,13 +300,13 @@ export const KanbanBoard = ({ userId }: { userId: string }) => {
       }
     } catch {
       setChatError("Unable to send message.");
-      setChatMessages((prev) => prev.slice(0, -1));
+      setChatMessages(messagesBeforeRequest);
     } finally {
       setIsChatLoading(false);
     }
   };
 
-  const activeCard = activeCardId ? cardsById[activeCardId] : null;
+  const activeCard = activeCardId ? board?.cards[activeCardId] ?? null : null;
 
   if (isLoading) {
     return (

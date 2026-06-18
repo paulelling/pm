@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { KanbanBoard } from "@/components/KanbanBoard";
 
 const VALID_USERNAME = "user";
@@ -9,6 +9,7 @@ const VALID_PASSWORD = "password";
 export const AuthGate = () => {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [authToken, setAuthToken] = useState("");
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [error, setError] = useState("");
 
@@ -16,6 +17,7 @@ export const AuthGate = () => {
     event.preventDefault();
 
     if (username === VALID_USERNAME && password === VALID_PASSWORD) {
+      setAuthToken(btoa(`${username}:${password}`));
       setError("");
       setIsAuthenticated(true);
       return;
@@ -26,6 +28,7 @@ export const AuthGate = () => {
 
   const handleLogout = () => {
     setIsAuthenticated(false);
+    setAuthToken("");
     setUsername("");
     setPassword("");
   };
@@ -45,7 +48,7 @@ export const AuthGate = () => {
             Log out
           </button>
         </header>
-        <KanbanBoard userId={username} />
+        <KanbanBoard userId={username} authToken={authToken} />
       </div>
     );
   }

@@ -47,7 +47,7 @@ const getFirstColumn = () => screen.getAllByTestId(/column-/i)[0];
 
 describe("KanbanBoard", () => {
   it("loads board data from the API", async () => {
-    render(<KanbanBoard userId="user" />);
+    render(<KanbanBoard userId="user" authToken="dXNlcjpwYXNzd29yZA==" />);
 
     await waitFor(() => {
       expect(screen.getAllByTestId(/column-/i)).toHaveLength(5);
@@ -55,7 +55,7 @@ describe("KanbanBoard", () => {
   });
 
   it("saves a renamed column back to the backend", async () => {
-    render(<KanbanBoard userId="user" />);
+    render(<KanbanBoard userId="user" authToken="dXNlcjpwYXNzd29yZA==" />);
 
     await waitFor(() => {
       expect(screen.getAllByTestId(/column-/i)).toHaveLength(5);
@@ -67,12 +67,15 @@ describe("KanbanBoard", () => {
     await userEvent.clear(input);
     await userEvent.type(input, "New Name");
 
-    await waitFor(() => {
-      expect(mockFetch).toHaveBeenCalledWith(
-        "/api/boards/user",
-        expect.objectContaining({ method: "PUT" })
-      );
-    });
+    await waitFor(
+      () => {
+        expect(mockFetch).toHaveBeenCalledWith(
+          "/api/boards/user",
+          expect.objectContaining({ method: "PUT" })
+        );
+      },
+      { timeout: 1000 }
+    );
   });
 
   it("sends prompts to the AI chat and shows the response", async () => {
@@ -103,7 +106,7 @@ describe("KanbanBoard", () => {
         json: async () => ({ status: "ok" }),
       });
 
-    render(<KanbanBoard userId="user" />);
+    render(<KanbanBoard userId="user" authToken="dXNlcjpwYXNzd29yZA==" />);
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /open ai chat/i })).toBeVisible();
@@ -125,7 +128,7 @@ describe("KanbanBoard", () => {
   it("shows a message when loading fails", async () => {
     mockFetch.mockRejectedValueOnce(new Error("network down"));
 
-    render(<KanbanBoard userId="user" />);
+    render(<KanbanBoard userId="user" authToken="dXNlcjpwYXNzd29yZA==" />);
 
     await waitFor(() => {
       expect(screen.getByText(/unable to load board/i)).toBeInTheDocument();
