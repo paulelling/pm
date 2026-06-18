@@ -1,0 +1,75 @@
+{
+  "database": {
+    "name": "project_management_mvp",
+    "engine": "sqlite",
+    "notes": "SQLite is sufficient for the MVP because the app runs locally and the dataset is small."
+  },
+  "tables": {
+    "users": {
+      "description": "Stores authenticated users for the MVP and future multi-user support.",
+      "columns": {
+        "id": "TEXT PRIMARY KEY",
+        "username": "TEXT UNIQUE NOT NULL",
+        "password_hash": "TEXT NOT NULL",
+        "created_at": "TEXT NOT NULL"
+      }
+    },
+    "boards": {
+      "description": "Represents the single board associated with a user.",
+      "columns": {
+        "id": "TEXT PRIMARY KEY",
+        "user_id": "TEXT NOT NULL REFERENCES users(id)",
+        "title": "TEXT NOT NULL",
+        "created_at": "TEXT NOT NULL"
+      }
+    },
+    "board_columns": {
+      "description": "Stores the ordered columns on the board.",
+      "columns": {
+        "id": "TEXT PRIMARY KEY",
+        "board_id": "TEXT NOT NULL REFERENCES boards(id)",
+        "title": "TEXT NOT NULL",
+        "position": "INTEGER NOT NULL"
+      }
+    },
+    "cards": {
+      "description": "Stores cards that belong to a board and appear in board columns.",
+      "columns": {
+        "id": "TEXT PRIMARY KEY",
+        "board_id": "TEXT NOT NULL REFERENCES boards(id)",
+        "column_id": "TEXT NOT NULL REFERENCES board_columns(id)",
+        "title": "TEXT NOT NULL",
+        "details": "TEXT NOT NULL DEFAULT ''",
+        "position": "INTEGER NOT NULL",
+        "created_at": "TEXT NOT NULL",
+        "updated_at": "TEXT NOT NULL"
+      }
+    },
+    "ai_conversations": {
+      "description": "Stores conversation threads used for AI chat.",
+      "columns": {
+        "id": "TEXT PRIMARY KEY",
+        "user_id": "TEXT NOT NULL REFERENCES users(id)",
+        "created_at": "TEXT NOT NULL"
+      }
+    },
+    "ai_messages": {
+      "description": "Stores messages exchanged with the AI for a given conversation.",
+      "columns": {
+        "id": "TEXT PRIMARY KEY",
+        "conversation_id": "TEXT NOT NULL REFERENCES ai_conversations(id)",
+        "role": "TEXT NOT NULL",
+        "content": "TEXT NOT NULL",
+        "created_at": "TEXT NOT NULL"
+      }
+    }
+  },
+  "relationships": [
+    "One user has one board in the MVP.",
+    "One board has many board_columns.",
+    "One board has many cards.",
+    "One board_column can contain many cards.",
+    "One user has many AI conversations.",
+    "One conversation has many AI messages."
+  ]
+}
