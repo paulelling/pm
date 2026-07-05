@@ -13,10 +13,18 @@ import {
 } from "@dnd-kit/core";
 import { KanbanColumn } from "@/components/KanbanColumn";
 import { KanbanCardPreview } from "@/components/KanbanCardPreview";
-import { createId, initialData, moveCard, type BoardData } from "@/lib/kanban";
+import { createId, initialData, moveCard, type BoardData, type Card } from "@/lib/kanban";
+import { getBoard, saveBoard, chatWithAI, applyAIUpdates, type AuthUser, type BoardDetail } from "@/lib/api";
 
-const boardToPayload = (userId: string, board: BoardData) => ({
-  user_id: userId,
+type Props = {
+  token: string;
+  user: AuthUser;
+  boardId: string;
+  onBack: () => void;
+  onLogout: () => void;
+};
+
+const boardToPayload = (board: BoardData) => ({
   columns: board.columns.map((column, index) => ({
     id: column.id,
     title: column.title,
@@ -30,24 +38,16 @@ const boardToPayload = (userId: string, board: BoardData) => ({
         column_id: column.id,
         title: card.title,
         details: card.details,
+        due_date: card.due_date ?? null,
+        priority: card.priority ?? null,
+        labels: card.labels ?? [],
         position: index,
       };
     })
   ),
 });
 
-const payloadToBoard = (payload: {
-  board: {
-    columns: Array<{ id: string; title: string; position: number }>;
-    cards: Array<{
-      id: string;
-      column_id: string;
-      title: string;
-      details: string;
-      position: number;
-    }>;
-  };
-}): BoardData => {
+const payloadToBoard = (payload: { board: BoardDetail }): BoardData => {
   const cards = Object.fromEntries(
     payload.board.cards.map((card) => [
       card.id,
@@ -55,6 +55,9 @@ const payloadToBoard = (payload: {
         id: card.id,
         title: card.title,
         details: card.details,
+        due_date: card.due_date ?? null,
+        priority: card.priority ?? null,
+        labels: card.labels ?? [],
       },
     ])
   );
@@ -71,14 +74,9 @@ const payloadToBoard = (payload: {
   return { columns, cards };
 };
 
-export const KanbanBoard = ({
-  userId,
-  authToken,
-}: {
-  userId: string;
-  authToken: string;
-}) => {
+export const KanbanBoard = ({ token, user, boardId, onBack, onLogout }: Props) => {
   const [board, setBoard] = useState<BoardData | null>(null);
+  const [boardTitle, setBoardTitle] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
@@ -91,14 +89,9 @@ export const KanbanBoard = ({
   const [isChatLoading, setIsChatLoading] = useState(false);
 
   const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: { distance: 6 },
-    })
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
   );
 
-  const authHeader = { Authorization: `Basic ${authToken}` };
-
-  // Debounced persist: coalesces rapid mutations into a single PUT request.
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestBoardRef = useRef<BoardData | null>(null);
 
@@ -112,15 +105,8 @@ export const KanbanBoard = ({
         const boardToSave = latestBoardRef.current;
         if (!boardToSave) return;
         try {
-          const response = await fetch(
-            `/api/boards/${encodeURIComponent(userId)}`,
-            {
-              method: "PUT",
-              headers: { "Content-Type": "application/json", ...authHeader },
-              body: JSON.stringify(boardToPayload(userId, boardToSave)),
-            }
-          );
-          if (!response.ok) {
+          const response = await saveBoard(token, boardId, boardToPayload(boardToSave));
+          if (response.status !== "ok") {
             setError("Unable to save board updates.");
           }
         } catch {
@@ -128,40 +114,30 @@ export const KanbanBoard = ({
         }
       }, 300);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [userId, authToken]
+    [token, boardId]
   );
 
   const loadBoard = useCallback(async () => {
     setIsLoading(true);
     setError("");
-
     try {
-      const response = await fetch(
-        `/api/boards/${encodeURIComponent(userId)}`,
-        { headers: authHeader }
-      );
+      const data = await getBoard(token, boardId);
+      setBoardTitle(data.board.title);
 
-      if (response.status === 404) {
-        const fallbackBoard = initialData;
-        persistBoard(fallbackBoard);
-        setBoard(fallbackBoard);
+      if (data.board.columns.length === 0) {
+        const fallback = initialData;
+        persistBoard(fallback);
+        setBoard(fallback);
         return;
       }
 
-      if (!response.ok) {
-        throw new Error("Unable to load board.");
-      }
-
-      const data = await response.json();
       setBoard(payloadToBoard(data));
     } catch {
       setError("Unable to load board.");
     } finally {
       setIsLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId, authToken, persistBoard]);
+  }, [token, boardId, persistBoard]);
 
   useEffect(() => {
     void loadBoard();
@@ -175,9 +151,7 @@ export const KanbanBoard = ({
     const { active, over } = event;
     setActiveCardId(null);
 
-    if (!over || active.id === over.id || !board) {
-      return;
-    }
+    if (!over || active.id === over.id || !board) return;
 
     const nextBoard = {
       ...board,
@@ -189,11 +163,10 @@ export const KanbanBoard = ({
 
   const handleRenameColumn = (columnId: string, title: string) => {
     if (!board) return;
-
     const nextBoard = {
       ...board,
-      columns: board.columns.map((column) =>
-        column.id === columnId ? { ...column, title } : column
+      columns: board.columns.map((col) =>
+        col.id === columnId ? { ...col, title } : col
       ),
     };
     setBoard(nextBoard);
@@ -202,18 +175,13 @@ export const KanbanBoard = ({
 
   const handleAddCard = (columnId: string, title: string, details: string) => {
     if (!board) return;
-
     const id = createId("card");
+    const newCard: Card = { id, title, details: details || "No details yet.", due_date: null, priority: null, labels: [] };
     const nextBoard = {
       ...board,
-      cards: {
-        ...board.cards,
-        [id]: { id, title, details: details || "No details yet." },
-      },
-      columns: board.columns.map((column) =>
-        column.id === columnId
-          ? { ...column, cardIds: [...column.cardIds, id] }
-          : column
+      cards: { ...board.cards, [id]: newCard },
+      columns: board.columns.map((col) =>
+        col.id === columnId ? { ...col, cardIds: [...col.cardIds, id] } : col
       ),
     };
     setBoard(nextBoard);
@@ -222,80 +190,56 @@ export const KanbanBoard = ({
 
   const handleDeleteCard = (columnId: string, cardId: string) => {
     if (!board) return;
-
     const nextBoard = {
       ...board,
-      cards: Object.fromEntries(
-        Object.entries(board.cards).filter(([id]) => id !== cardId)
-      ),
-      columns: board.columns.map((column) =>
-        column.id === columnId
-          ? {
-              ...column,
-              cardIds: column.cardIds.filter((id) => id !== cardId),
-            }
-          : column
+      cards: Object.fromEntries(Object.entries(board.cards).filter(([id]) => id !== cardId)),
+      columns: board.columns.map((col) =>
+        col.id === columnId
+          ? { ...col, cardIds: col.cardIds.filter((id) => id !== cardId) }
+          : col
       ),
     };
     setBoard(nextBoard);
     persistBoard(nextBoard);
   };
 
+  const handleUpdateCard = (cardId: string, updates: Partial<Card>) => {
+    if (!board) return;
+    const nextBoard = {
+      ...board,
+      cards: {
+        ...board.cards,
+        [cardId]: { ...board.cards[cardId], ...updates },
+      },
+    };
+    setBoard(nextBoard);
+    persistBoard(nextBoard);
+  };
+
   const sendChatPrompt = async () => {
-    if (!chatInput.trim() || isChatLoading) {
-      return;
-    }
+    if (!chatInput.trim() || isChatLoading || !board) return;
 
     const prompt = chatInput.trim();
     setChatInput("");
     setChatError("");
     setIsChatLoading(true);
 
+    if (persistTimerRef.current !== null) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+
     const messagesBeforeRequest = chatMessages;
-    const nextMessages = [
-      ...chatMessages,
-      { role: "user" as const, content: prompt },
-    ];
+    const nextMessages = [...chatMessages, { role: "user" as const, content: prompt }];
     setChatMessages(nextMessages);
 
     try {
-      const response = await fetch(
-        `/api/ai/boards/${encodeURIComponent(userId)}/chat`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeader },
-          body: JSON.stringify({ prompt, history: nextMessages }),
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error("Unable to send message.");
-      }
-
-      const data = await response.json();
+      const data = await chatWithAI(token, boardId, prompt, nextMessages);
       const assistantMessage = data.message || "No response returned.";
-      setChatMessages((prev) => [
-        ...prev,
-        { role: "assistant", content: assistantMessage },
-      ]);
+      setChatMessages((prev) => [...prev, { role: "assistant", content: assistantMessage }]);
 
       if (data.updates) {
-        const applyResponse = await fetch(
-          `/api/ai/boards/${encodeURIComponent(userId)}/apply`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...authHeader },
-            body: JSON.stringify({
-              message: assistantMessage,
-              updates: data.updates,
-            }),
-          }
-        );
-
-        if (!applyResponse.ok) {
-          throw new Error("Unable to apply AI updates.");
-        }
-
+        await applyAIUpdates(token, boardId, assistantMessage, data.updates);
         await loadBoard();
       }
     } catch {
@@ -331,52 +275,51 @@ export const KanbanBoard = ({
       <div className="pointer-events-none absolute left-0 top-0 h-[420px] w-[420px] -translate-x-1/3 -translate-y-1/3 rounded-full bg-[radial-gradient(circle,_rgba(32,157,215,0.25)_0%,_rgba(32,157,215,0.05)_55%,_transparent_70%)]" />
       <div className="pointer-events-none absolute bottom-0 right-0 h-[520px] w-[520px] translate-x-1/4 translate-y-1/4 rounded-full bg-[radial-gradient(circle,_rgba(117,57,145,0.18)_0%,_rgba(117,57,145,0.05)_55%,_transparent_75%)]" />
 
-      <main className="relative mx-auto flex min-h-screen max-w-[1500px] flex-col gap-10 px-6 pb-16 pt-12">
-        <header className="flex flex-col gap-6 rounded-[32px] border border-[var(--stroke)] bg-white/80 p-8 shadow-[var(--shadow)] backdrop-blur">
-          <div className="flex flex-wrap items-start justify-between gap-6">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.35em] text-[var(--gray-text)]">
-                Single Board Kanban
-              </p>
-              <h1 className="mt-3 font-display text-4xl font-semibold text-[var(--navy-dark)]">
-                Kanban Studio
-              </h1>
-              <p className="mt-3 max-w-xl text-sm leading-6 text-[var(--gray-text)]">
-                Keep momentum visible. Rename columns, drag cards between stages,
-                and capture quick notes without getting buried in settings.
-              </p>
-            </div>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                aria-label="Open AI chat"
-                onClick={() => setIsChatOpen((prev) => !prev)}
-                className="rounded-2xl border border-[var(--stroke)] bg-[var(--surface)] px-4 py-3 text-sm font-semibold text-[var(--navy-dark)] transition hover:bg-white"
-              >
-                {isChatOpen ? "Close chat" : "Open AI chat"}
-              </button>
-              <div className="rounded-2xl border border-[var(--stroke)] bg-[var(--surface)] px-5 py-4">
-                <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[var(--gray-text)]">
-                  Focus
-                </p>
-                <p className="mt-2 text-lg font-semibold text-[var(--primary-blue)]">
-                  One board. Five columns. Zero clutter.
-                </p>
-              </div>
-            </div>
+      <header className="relative border-b border-[var(--stroke)] bg-white px-6 py-3">
+        <div className="mx-auto flex max-w-[1600px] items-center gap-4">
+          <button
+            type="button"
+            onClick={onBack}
+            className="flex items-center gap-1.5 text-sm text-[var(--gray-text)] transition hover:text-[var(--navy-dark)]"
+            aria-label="Back to boards"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+            Boards
+          </button>
+          <div className="h-4 w-px bg-[var(--stroke)]" />
+          <span className="font-display font-semibold text-[var(--navy-dark)]">{boardTitle}</span>
+          <div className="ml-auto flex items-center gap-3">
+            <span className="text-sm text-[var(--gray-text)]">{user.username}</span>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="rounded-xl border border-[var(--stroke)] px-4 py-1.5 text-sm font-semibold text-[var(--navy-dark)] transition hover:bg-[var(--surface)]"
+            >
+              Log out
+            </button>
           </div>
-          <div className="flex flex-wrap items-center gap-4">
-            {board.columns.map((column) => (
-              <div
-                key={column.id}
-                className="flex items-center gap-2 rounded-full border border-[var(--stroke)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-[var(--navy-dark)]"
-              >
-                <span className="h-2 w-2 rounded-full bg-[var(--accent-yellow)]" />
-                {column.title}
-              </div>
-            ))}
-          </div>
-        </header>
+        </div>
+      </header>
+
+      <main className="relative mx-auto flex min-h-[calc(100vh-57px)] max-w-[1600px] flex-col gap-4 px-6 pb-8 pt-4">
+        <div className="flex items-center justify-between">
+          <p className="text-sm font-semibold text-[var(--navy-dark)]">
+            {board.columns.length} columns &middot; {Object.keys(board.cards).length} cards
+          </p>
+          <button
+            type="button"
+            aria-label="Open AI chat"
+            onClick={() => setIsChatOpen((prev) => !prev)}
+            className="flex items-center gap-2 rounded-xl border border-[var(--stroke)] bg-white px-4 py-2 text-sm font-semibold text-[var(--navy-dark)] transition hover:bg-[var(--surface)]"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+            {isChatOpen ? "Close chat" : "AI chat"}
+          </button>
+        </div>
 
         {error ? (
           <p className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -384,15 +327,15 @@ export const KanbanBoard = ({
           </p>
         ) : null}
 
-        <div className="flex gap-6">
-          <div className="flex-1">
+        <div className="flex flex-1 gap-5">
+          <div className="min-w-0 flex-1 overflow-x-auto">
             <DndContext
               sensors={sensors}
               collisionDetection={closestCorners}
               onDragStart={handleDragStart}
               onDragEnd={handleDragEnd}
             >
-              <section className="grid gap-6 lg:grid-cols-5">
+              <section className="flex h-full gap-4 pb-2">
                 {board.columns.map((column) => (
                   <KanbanColumn
                     key={column.id}
@@ -401,6 +344,7 @@ export const KanbanBoard = ({
                     onRename={handleRenameColumn}
                     onAddCard={handleAddCard}
                     onDeleteCard={handleDeleteCard}
+                    onUpdateCard={handleUpdateCard}
                   />
                 ))}
               </section>
@@ -415,7 +359,7 @@ export const KanbanBoard = ({
           </div>
 
           {isChatOpen ? (
-            <aside className="w-full max-w-sm rounded-[24px] border border-[var(--stroke)] bg-white p-5 shadow-[var(--shadow)]">
+            <aside className="w-80 shrink-0 rounded-[24px] border border-[var(--stroke)] bg-white p-5 shadow-[var(--shadow)]">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold uppercase tracking-[0.2em] text-[var(--navy-dark)]">
                   AI chat
@@ -424,9 +368,11 @@ export const KanbanBoard = ({
                   type="button"
                   aria-label="Close AI chat"
                   onClick={() => setIsChatOpen(false)}
-                  className="text-sm font-semibold text-[var(--primary-blue)]"
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--gray-text)] transition hover:bg-[var(--surface)] hover:text-[var(--navy-dark)]"
                 >
-                  Close
+                  <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                    <path d="M1 1l8 8M9 1L1 9" />
+                  </svg>
                 </button>
               </div>
 
@@ -459,11 +405,9 @@ export const KanbanBoard = ({
                 <input
                   type="text"
                   value={chatInput}
-                  onChange={(event) => setChatInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      void sendChatPrompt();
-                    }
+                  onChange={(e) => setChatInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void sendChatPrompt();
                   }}
                   placeholder="Ask the AI"
                   className="flex-1 rounded-xl border border-[var(--stroke)] px-3 py-2 text-sm outline-none focus:border-[var(--primary-blue)]"
@@ -474,7 +418,7 @@ export const KanbanBoard = ({
                   disabled={isChatLoading}
                   className="rounded-xl bg-[var(--purple-secondary)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
                 >
-                  {isChatLoading ? "Sending..." : "Send"}
+                  {isChatLoading ? "..." : "Send"}
                 </button>
               </div>
             </aside>

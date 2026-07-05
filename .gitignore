@@ -174,3 +174,15 @@ cython_debug/
 
 .DS_Store
 
+# Database files
+*.db
+*.db-journal
+
+# Local tool config
+.ralph/
+ralph.config.cjs
+
+# Root-level node artifacts (agent tooling)
+node_modules/
+package.json
+package-lock.json

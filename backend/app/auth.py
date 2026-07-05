@@ -1,32 +1,38 @@
 import os
-import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
-from dotenv import load_dotenv
+import jwt
 from fastapi import Depends, HTTPException
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-load_dotenv()
+SECRET_KEY = os.getenv("JWT_SECRET", "dev-secret-change-in-production!!")
+ALGORITHM = "HS256"
+TOKEN_EXPIRE_DAYS = 30
 
-VALID_USERNAME = os.getenv("APP_USERNAME", "user")
-VALID_PASSWORD = os.getenv("APP_PASSWORD", "password")
-
-security = HTTPBasic()
+_security = HTTPBearer()
 
 
-def verify_credentials(
-    credentials: Annotated[HTTPBasicCredentials, Depends(security)],
-) -> str:
-    username_ok = secrets.compare_digest(
-        credentials.username.encode(), VALID_USERNAME.encode()
-    )
-    password_ok = secrets.compare_digest(
-        credentials.password.encode(), VALID_PASSWORD.encode()
-    )
-    if not (username_ok and password_ok):
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid credentials",
-            headers={"WWW-Authenticate": "Basic"},
-        )
-    return credentials.username
+def create_access_token(user_id: str, username: str) -> str:
+    payload = {
+        "sub": user_id,
+        "username": username,
+        "exp": datetime.now(timezone.utc) + timedelta(days=TOKEN_EXPIRE_DAYS),
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+
+
+def verify_token(
+    credentials: Annotated[HTTPAuthorizationCredentials, Depends(_security)],
+) -> dict:
+    try:
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+        user_id: str | None = payload.get("sub")
+        username: str | None = payload.get("username")
+        if not user_id or not username:
+            raise HTTPException(status_code=401, detail="Invalid token")
+        return {"user_id": user_id, "username": username}
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid token")

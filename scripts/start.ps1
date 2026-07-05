@@ -3,6 +3,12 @@ $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 
+Write-Host "Building frontend..."
+Set-Location "$projectRoot\frontend"
+$env:NODE_OPTIONS = "--use-system-ca"
+npm run build
+Remove-Item Env:NODE_OPTIONS -ErrorAction SilentlyContinue
+
 Write-Host "Starting project stack..."
 Set-Location $projectRoot
 

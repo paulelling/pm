@@ -1,7 +1,12 @@
+export type Priority = "low" | "medium" | "high";
+
 export type Card = {
   id: string;
   title: string;
   details: string;
+  due_date: string | null;
+  priority: Priority | null;
+  labels: string[];
 };
 
 export type Column = {
@@ -18,55 +23,66 @@ export type BoardData = {
 export const initialData: BoardData = {
   columns: [
     { id: "col-backlog", title: "Backlog", cardIds: ["card-1", "card-2"] },
-    { id: "col-discovery", title: "Discovery", cardIds: ["card-3"] },
-    {
-      id: "col-progress",
-      title: "In Progress",
-      cardIds: ["card-4", "card-5"],
-    },
-    { id: "col-review", title: "Review", cardIds: ["card-6"] },
-    { id: "col-done", title: "Done", cardIds: ["card-7", "card-8"] },
+    { id: "col-progress", title: "In Progress", cardIds: ["card-3", "card-4"] },
+    { id: "col-review", title: "Review", cardIds: ["card-5"] },
+    { id: "col-done", title: "Done", cardIds: ["card-6", "card-7"] },
   ],
   cards: {
     "card-1": {
       id: "card-1",
       title: "Align roadmap themes",
       details: "Draft quarterly themes with impact statements and metrics.",
+      due_date: null,
+      priority: "high",
+      labels: ["strategy"],
     },
     "card-2": {
       id: "card-2",
       title: "Gather customer signals",
       details: "Review support tags, sales notes, and churn feedback.",
+      due_date: null,
+      priority: "medium",
+      labels: ["research"],
     },
     "card-3": {
       id: "card-3",
       title: "Prototype analytics view",
       details: "Sketch initial dashboard layout and key drill-downs.",
+      due_date: null,
+      priority: null,
+      labels: [],
     },
     "card-4": {
       id: "card-4",
       title: "Refine status language",
       details: "Standardize column labels and tone across the board.",
+      due_date: null,
+      priority: "low",
+      labels: [],
     },
     "card-5": {
       id: "card-5",
-      title: "Design card layout",
-      details: "Add hierarchy and spacing for scanning dense lists.",
+      title: "QA micro-interactions",
+      details: "Verify hover, focus, and loading states.",
+      due_date: null,
+      priority: "medium",
+      labels: ["qa"],
     },
     "card-6": {
       id: "card-6",
-      title: "QA micro-interactions",
-      details: "Verify hover, focus, and loading states.",
+      title: "Ship marketing page",
+      details: "Final copy approved and asset pack delivered.",
+      due_date: null,
+      priority: null,
+      labels: [],
     },
     "card-7": {
       id: "card-7",
-      title: "Ship marketing page",
-      details: "Final copy approved and asset pack delivered.",
-    },
-    "card-8": {
-      id: "card-8",
       title: "Close onboarding sprint",
       details: "Document release notes and share internally.",
+      due_date: null,
+      priority: null,
+      labels: [],
     },
   },
 };
@@ -165,4 +181,16 @@ export const createId = (prefix: string) => {
   const randomPart = Math.random().toString(36).slice(2, 8);
   const timePart = Date.now().toString(36);
   return `${prefix}-${randomPart}${timePart}`;
+};
+
+export const PRIORITY_COLORS: Record<Priority, string> = {
+  high: "text-red-600 bg-red-50",
+  medium: "text-amber-600 bg-amber-50",
+  low: "text-emerald-600 bg-emerald-50",
+};
+
+export const PRIORITY_LABELS: Record<Priority, string> = {
+  high: "High",
+  medium: "Medium",
+  low: "Low",
 };

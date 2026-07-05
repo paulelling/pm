@@ -6,8 +6,8 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
-from app.auth import verify_credentials
-from app.database import get_connection
+from app.auth import verify_token
+from app.database import get_connection, get_write_connection
 from app.models import (
     AIRequestPayload,
     AIUpdatesPayload,
@@ -32,11 +32,10 @@ def apply_ai_updates_to_board(board_data: dict, updates: AIUpdatesPayload) -> di
 
     if updates.columns:
         for update in updates.columns:
-            for index, column in enumerate(columns):
+            for column in columns:
                 if column["id"] == update.id:
                     if update.title is not None:
                         column["title"] = update.title
-                    columns[index] = column
                     break
 
     valid_column_ids = {column["id"] for column in columns}
@@ -48,7 +47,7 @@ def apply_ai_updates_to_board(board_data: dict, updates: AIUpdatesPayload) -> di
                     status_code=400,
                     detail=f"column_id '{update.column_id}' does not exist on this board",
                 )
-            for index, card in enumerate(cards):
+            for card in cards:
                 if card["id"] == update.id:
                     if update.column_id is not None:
                         card["column_id"] = update.column_id
@@ -56,16 +55,102 @@ def apply_ai_updates_to_board(board_data: dict, updates: AIUpdatesPayload) -> di
                         card["title"] = update.title
                     if update.details is not None:
                         card["details"] = update.details
-                    cards[index] = card
+                    if update.due_date is not None:
+                        card["due_date"] = update.due_date
+                    if update.priority is not None:
+                        card["priority"] = update.priority
+                    if update.labels is not None:
+                        card["labels"] = update.labels
                     break
 
     return {"columns": columns, "cards": cards}
 
 
+def _fetch_board(board_id: str, user_id: str) -> dict:
+    with get_connection() as connection:
+        board_row = connection.execute(
+            "SELECT id, title, user_id FROM boards WHERE id = ?",
+            (board_id,),
+        ).fetchone()
+
+        if board_row is None:
+            raise HTTPException(status_code=404, detail="Board not found")
+        if board_row["user_id"] != user_id:
+            raise HTTPException(status_code=403, detail="Access denied")
+
+        columns = connection.execute(
+            "SELECT id, title, position FROM board_columns WHERE board_id = ? ORDER BY position",
+            (board_id,),
+        ).fetchall()
+        cards = connection.execute(
+            "SELECT id, column_id, title, details, position, due_date, priority, labels "
+            "FROM cards WHERE board_id = ? ORDER BY position",
+            (board_id,),
+        ).fetchall()
+
+    return {
+        "id": board_id,
+        "title": board_row["title"],
+        "columns": [
+            {"id": c["id"], "title": c["title"], "position": c["position"]} for c in columns
+        ],
+        "cards": [
+            {
+                "id": c["id"],
+                "column_id": c["column_id"],
+                "title": c["title"],
+                "details": c["details"],
+                "position": c["position"],
+                "due_date": c["due_date"],
+                "priority": c["priority"],
+                "labels": json.loads(c["labels"] or "[]"),
+            }
+            for c in cards
+        ],
+    }
+
+
+def _persist_board(board_id: str, updated_board: dict) -> None:
+    connection = get_write_connection()
+    try:
+        connection.execute("DELETE FROM cards WHERE board_id = ?", (board_id,))
+        connection.execute("DELETE FROM board_columns WHERE board_id = ?", (board_id,))
+
+        for position, column in enumerate(updated_board["columns"]):
+            connection.execute(
+                "INSERT INTO board_columns (id, board_id, title, position) VALUES (?, ?, ?, ?)",
+                (column["id"], board_id, column["title"], position),
+            )
+
+        for position, card in enumerate(updated_board["cards"]):
+            connection.execute(
+                "INSERT INTO cards (id, board_id, column_id, title, details, position, "
+                "due_date, priority, labels, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))",
+                (
+                    card["id"],
+                    board_id,
+                    card["column_id"],
+                    card["title"],
+                    card.get("details", ""),
+                    position,
+                    card.get("due_date"),
+                    card.get("priority"),
+                    json.dumps(card.get("labels", [])),
+                ),
+            )
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
 @router.post("/api/ai/test")
 def run_ai_test(
     payload: AIRequestPayload,
-    _: Annotated[str, Depends(verify_credentials)],
+    _: Annotated[dict, Depends(verify_token)],
 ):
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
@@ -96,78 +181,13 @@ def run_ai_test(
         raise HTTPException(status_code=503, detail="Invalid AI response")
 
 
-def _fetch_board(user_id: str) -> tuple[dict, str]:
-    with get_connection() as connection:
-        board_row = connection.execute(
-            "SELECT id, title FROM boards WHERE user_id = ?",
-            (user_id,),
-        ).fetchone()
-
-        if board_row is None:
-            raise HTTPException(status_code=404, detail="Board not found")
-
-        board_id = board_row["id"]
-        columns = connection.execute(
-            "SELECT id, title, position FROM board_columns WHERE board_id = ? ORDER BY position",
-            (board_id,),
-        ).fetchall()
-        cards = connection.execute(
-            "SELECT id, column_id, title, details, position FROM cards WHERE board_id = ? ORDER BY position",
-            (board_id,),
-        ).fetchall()
-
-    return {
-        "id": board_id,
-        "title": board_row["title"],
-        "columns": [
-            {"id": c["id"], "title": c["title"], "position": c["position"]} for c in columns
-        ],
-        "cards": [
-            {
-                "id": c["id"],
-                "column_id": c["column_id"],
-                "title": c["title"],
-                "details": c["details"],
-                "position": c["position"],
-            }
-            for c in cards
-        ],
-    }, board_id
-
-
-def _persist_board(board_id: str, updated_board: dict) -> None:
-    with get_connection() as connection:
-        connection.execute("DELETE FROM cards WHERE board_id = ?", (board_id,))
-        connection.execute("DELETE FROM board_columns WHERE board_id = ?", (board_id,))
-
-        for position, column in enumerate(updated_board["columns"]):
-            connection.execute(
-                "INSERT INTO board_columns (id, board_id, title, position) VALUES (?, ?, ?, ?)",
-                (column["id"], board_id, column["title"], position),
-            )
-
-        for position, card in enumerate(updated_board["cards"]):
-            connection.execute(
-                "INSERT INTO cards (id, board_id, column_id, title, details, position, "
-                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))",
-                (
-                    card["id"],
-                    board_id,
-                    card["column_id"],
-                    card["title"],
-                    card["details"],
-                    position,
-                ),
-            )
-
-
-@router.post("/api/ai/boards/{user_id}/apply")
+@router.post("/api/ai/boards/{board_id}/apply")
 def apply_structured_ai_response(
-    user_id: str,
+    board_id: str,
     payload: StructuredAIResponsePayload,
-    _: Annotated[str, Depends(verify_credentials)],
+    user: Annotated[dict, Depends(verify_token)],
 ):
-    board_data, board_id = _fetch_board(user_id)
+    board_data = _fetch_board(board_id, user["user_id"])
 
     if payload.updates is not None:
         updated_board = apply_ai_updates_to_board(board_data, payload.updates)
@@ -181,17 +201,17 @@ def apply_structured_ai_response(
     )
 
 
-@router.post("/api/ai/boards/{user_id}/chat")
+@router.post("/api/ai/boards/{board_id}/chat")
 def chat_with_ai(
-    user_id: str,
+    board_id: str,
     payload: AIChatRequestPayload,
-    _: Annotated[str, Depends(verify_credentials)],
+    user: Annotated[dict, Depends(verify_token)],
 ):
+    board_data = _fetch_board(board_id, user["user_id"])
+
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
         raise HTTPException(status_code=503, detail="OpenRouter API key is not configured")
-
-    board_data, _ = _fetch_board(user_id)
 
     history_messages = [
         {"role": msg.role, "content": msg.content}
@@ -202,10 +222,12 @@ def chat_with_ai(
         {
             "role": "system",
             "content": (
-                "You are a helpful assistant for a Kanban board. "
+                "You are a helpful assistant for a project management board. "
                 "Respond with valid JSON in this exact shape: "
                 '{"message": "...", "updates": {"columns": [], "cards": []}}'
                 " The updates object is optional. "
+                "Cards may optionally have due_date (ISO date string), priority (low/medium/high), "
+                "and labels (array of strings). "
                 "Only use ids that exist in the provided board."
             ),
         },
